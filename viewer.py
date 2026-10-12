@@ -6,6 +6,7 @@ Usage:
 
 Requires: pip install "napari[all]" astropy magicgui numpy
 """
+import csv
 import os
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ from astropy.stats import sigma_clipped_stats
 from magicgui.widgets import (
     CheckBox,
     Container,
+    FileEdit,
     FloatSpinBox,
     Label,
     PushButton,
@@ -53,6 +55,89 @@ def load_fits(path):
             if data.ndim == 2:
                 return data.astype(np.float32)
     raise ValueError(f"No 2D image data found in {path}")
+
+
+def load_header(path):
+    """Return a copy of the header of the same HDU that load_fits() reads."""
+    with fits.open(path) as hdul:
+        for hdu in hdul:
+            if hdu.data is None:
+                continue
+            if np.squeeze(hdu.data).ndim == 2:
+                return hdu.header.copy()
+    raise ValueError(f"No 2D image data found in {path}")
+
+
+def output_stem(path):
+    """File name without its FITS extension (handles .fits.fz as well)."""
+    name = Path(path).name
+    for suffix in (".fits.fz", ".fit.fz", ".fits", ".fit", ".fts", ".fz"):
+        if name.lower().endswith(suffix):
+            return name[: -len(suffix)]
+    return Path(path).stem
+
+
+def rasterize_shapes(shapes, widths, image_shape):
+    """
+    Rasterize lines/polylines into a binary uint8 mask (1 = streak pixel).
+
+    shapes: list of (N, 2) vertex arrays in napari (row, col) order
+    widths: line width in image pixels for each shape
+    (napari's own Shapes.to_labels ignores line width, so this does it directly.)
+    """
+    from skimage.draw import disk, polygon
+
+    mask = np.zeros(image_shape, dtype=np.uint8)
+    for verts, width in zip(shapes, widths):
+        verts = np.asarray(verts, dtype=float)
+        half = max(float(width), 1.0) / 2.0
+
+        # Each segment becomes a rectangle of the requested width.
+        for (r0, c0), (r1, c1) in zip(verts[:-1], verts[1:]):
+            dr, dc = r1 - r0, c1 - c0
+            length = np.hypot(dr, dc)
+            if length == 0:
+                continue
+            nr, nc = -dc / length * half, dr / length * half  # half-width normal
+            rr, cc = polygon(
+                [r0 + nr, r1 + nr, r1 - nr, r0 - nr],
+                [c0 + nc, c1 + nc, c1 - nc, c0 - nc],
+                shape=image_shape,
+            )
+            mask[rr, cc] = 1
+
+        # Round off the joints of polylines so there are no gaps at the corners.
+        for r, c in verts[1:-1]:
+            rr, cc = disk((r, c), half, shape=image_shape)
+            mask[rr, cc] = 1
+    return mask
+
+
+def write_mask_fits(mask, header, out_path):
+    """Write the binary mask as FITS, reusing the original header (WCS etc.)."""
+    hdr = header.copy()
+    try:
+        hdr.strip()  # drop structural keywords (BITPIX, NAXISn, compression, ...)
+    except Exception:
+        pass
+    # Scaling keywords from the original data would corrupt a uint8 mask.
+    for key in ("BSCALE", "BZERO", "BLANK"):
+        hdr.remove(key, ignore_missing=True, remove_all=True)
+    hdr.add_history("Binary streak mask: 1 = streak pixel, 0 = background")
+    fits.PrimaryHDU(data=mask.astype(np.uint8), header=hdr).writeto(out_path, overwrite=True)
+
+
+CSV_FIELDS = [
+    "image", "shape_id", "shape_type", "width_px", "n_vertices",
+    "x0", "y0", "x1", "y1", "vertices",
+]
+
+
+def write_streak_csv(rows, out_path):
+    with open(out_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +255,7 @@ class FitsBrowser:
 
         self.files = files
         self.index = 0
-        self.annotations = {}     # path -> (shape data, shape types, edge widths, edge colors)
+        self.annotations = {}     # path -> (shape data, shape types, edge widths)
         self.current_path = None  # image currently displayed
 
         self.viewer = napari.Viewer()
@@ -182,7 +267,7 @@ class FitsBrowser:
             name="streaks",
             ndim=2,
             edge_width=8,
-            edge_color="green",
+            edge_color="red",
             face_color="transparent",
             opacity=0.3,
         )
@@ -200,6 +285,17 @@ class FitsBrowser:
         )
         self.viewer.window.add_dock_widget(panel, area="right", name="Images")
 
+        # Setup the save control panel
+        self.out_dir = FileEdit(
+            mode="d", value=Path("streak_output"), label="Output folder"
+        )
+        save_btn = PushButton(text="Save current image")
+        save_all_btn = PushButton(text="Save all images")
+        save_btn.changed.connect(self.save_current)
+        save_all_btn.changed.connect(self.save_all)
+        save_panel = Container(widgets=[self.out_dir, save_btn, save_all_btn])
+        self.viewer.window.add_dock_widget(save_panel, area="right", name="Save")
+
         self.show(0)
 
 
@@ -213,13 +309,7 @@ class FitsBrowser:
         layer = self.shapes_layer
 
         # Stash the shapes of the image we're leaving.
-        if self.current_path is not None:
-            self.annotations[self.current_path] = (
-                [np.array(s) for s in layer.data],
-                list(layer.shape_type),
-                list(layer.edge_width),
-                np.array(layer.edge_color),
-            )
+        self._stash_current()
 
         # Set path/index/data for the new image being displayed
         self.index = index % len(self.files)
@@ -232,8 +322,8 @@ class FitsBrowser:
         layer.remove_selected()
         saved = self.annotations.get(path)
         if saved and saved[0]:
-            shapes, types, widths, colors = saved
-            layer.add(shapes, shape_type=types, edge_width=widths, edge_color=colors)
+            shapes, types, widths = saved
+            layer.add(shapes, shape_type=types, edge_width=widths, edge_color="red")
 
         # Set the display range from percentiles so faint streaks are visible.
         lo, hi = np.nanpercentile(data, [1, 99.5])
@@ -245,13 +335,12 @@ class FitsBrowser:
         self.label.value = f"{self.index + 1} / {len(self.files)}\n{path.name}"
         self.viewer.title = path.name
 
-    def add_detector(self, name, detect_func, params, color="red"):
+    def add_detector(self, name, detect_func, params):
         """Add a dock panel with parameter fields and a Run button for a detector.
 
         detect_func(image, **params) -> list of (x0, y0, x1, y1) segments.
         params maps each argument name to a dict with value/min/max/step. An int
         `value` gives an integer field; a float gives a decimal field.
-        color is the edge color used for this detector's lines.
         """
         fields = {}
         for pname, spec in params.items():
@@ -276,7 +365,7 @@ class FitsBrowser:
             except Exception as exc:
                 show_error(f"{name} failed: {exc}")
                 return
-            self.add_segments(segments, color, replace=replace.value)
+            self.add_segments(segments, replace=replace.value)
             show_info(f"{name}: {len(segments)} line(s) found")
 
         run.changed.connect(on_run)
@@ -284,7 +373,7 @@ class FitsBrowser:
         self.viewer.window.add_dock_widget(panel, area="right", name=name)
 
 
-    def add_segments(self, segments, color="red", replace=True):
+    def add_segments(self, segments, replace=True):
         """
         Draw (x0, y0, x1, y1) segments on the shapes layer (napari uses row, col).
         """
@@ -298,9 +387,76 @@ class FitsBrowser:
                 lines, 
                 shape_type="line",
                 edge_width=layer.current_edge_width, 
-                edge_color=color
+                edge_color="red"
             )
 
+    def _stash_current(self):
+        """Store the shapes currently on the layer under the displayed image."""
+        if self.current_path is None:
+            return
+        layer = self.shapes_layer
+        self.annotations[self.current_path] = (
+            [np.array(s) for s in layer.data],
+            list(layer.shape_type),
+            list(layer.edge_width),
+        )
+
+    def _save_image(self, path, out_dir):
+        """Write <stem>_mask.fits and <stem>_streaks.csv for one image."""
+        shapes, types, widths = self.annotations.get(path, ([], [], []))
+        if path == self.current_path:
+            image_shape = self.layer.data.shape
+        else:
+            image_shape = load_fits(path).shape
+
+        stem = output_stem(path)
+        mask = rasterize_shapes(shapes, widths, image_shape)
+        write_mask_fits(mask, load_header(path), out_dir / f"{stem}_mask.fits")
+
+        rows = []
+        for i, (verts, stype, width) in enumerate(zip(shapes, types, widths)):
+            xs, ys = verts[:, 1], verts[:, 0]  # napari stores (row, col) = (y, x)
+            rows.append({
+                "image": Path(path).name,
+                "shape_id": i,
+                "shape_type": stype,
+                "width_px": round(float(width), 3),
+                "n_vertices": len(verts),
+                "x0": round(float(xs[0]), 3), "y0": round(float(ys[0]), 3),
+                "x1": round(float(xs[-1]), 3), "y1": round(float(ys[-1]), 3),
+                "vertices": ";".join(f"{x:.3f} {y:.3f}" for x, y in zip(xs, ys)),
+            })
+        write_streak_csv(rows, out_dir / f"{stem}_streaks.csv")
+        return mask
+
+    def _prepare_out_dir(self):
+        out_dir = Path(self.out_dir.value).expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return out_dir
+
+    def save_current(self):
+        """Save the mask and line table for the displayed image (even if it has no streaks)."""
+        try:
+            out_dir = self._prepare_out_dir()
+            self._stash_current()
+            mask = self._save_image(self.current_path, out_dir)
+        except Exception as exc:
+            show_error(f"Save failed: {exc}")
+            return
+        show_info(f"Saved {output_stem(self.current_path)} to {out_dir} "
+                  f"({int(mask.sum())} streak pixels)")
+
+    def save_all(self):
+        """Save a mask (and line table) for every image, including ones with no streaks."""
+        try:
+            out_dir = self._prepare_out_dir()
+            self._stash_current()
+            for path in self.files:
+                self._save_image(path, out_dir)
+        except Exception as exc:
+            show_error(f"Save failed: {exc}")
+            return
+        show_info(f"Saved {len(self.files)} image(s) to {out_dir}")
 
     def step(self, delta):
         """
@@ -328,7 +484,6 @@ if __name__ == "__main__":
             "hough_threshold":dict(value=100, min=5, max=1_000, step=5),
             "angle_steps":dict(value=360, min=30, max=720, step=30)
         },
-        color="red",
     )
     browser.add_detector(
         "PyRadon Detector",
@@ -337,7 +492,6 @@ if __name__ == "__main__":
             "psf":dict(value=3.0, min=1.0, max=10.0, step=0.25), 
             "threshold":dict(value=10.0, min=1.0, max=100.0, step=1.0)
         },
-        color="blue",
     )
 
     # Run napari
