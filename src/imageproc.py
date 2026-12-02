@@ -56,7 +56,9 @@ class ImageIO:
     """Utilities for various FITS image IO tasks"""
 
     @staticmethod
-    def load(source: str | Path) -> ImageData:
+    def load(
+            source: str | Path
+        ) -> ImageData:
         """
         Load primary-HDU image data and header for one FITS file.
         """
@@ -83,10 +85,10 @@ class ImageIO:
     
     @staticmethod
     def create(
-        data: np.ndarray,
-        header: Mapping[str, Any] | None = None,
-        save_to: str | Path | None = None
-    ) -> ImageData:
+            data: np.ndarray,
+            header: Mapping[str, Any] | None = None,
+            save_to: str | Path | None = None
+        ) -> ImageData:
         """
         Create new ImageData object from provided data + header,
         optionally save to a FITS file.
@@ -213,9 +215,9 @@ class PlateSolve:
 
     @staticmethod
     def findStars(
-        image: ImageData,
-        astDir: str | Path
-    ) -> str | Path:
+            image: ImageData,
+            astDir: str | Path
+        ) -> str | Path:
         """
         Function to detect sources in an image and save XY positions
         to an output file in same directory as the image
@@ -262,11 +264,11 @@ class PlateSolve:
 
     @staticmethod
     def solveWithANetOnline(
-        xyFile: str | Path,
-        xsize: int,
-        ysize: int,
-        useExisting: bool = False
-    ) -> str | None:
+            xyFile: str | Path,
+            xsize: int,
+            ysize: int,
+            useExisting: bool = False
+        ) -> str | None:
         """
         Function that sends a list of XY pixel coordinates for
         detected objects, along with the image X and Y extentz,
@@ -441,7 +443,7 @@ def fullPlateSolveANet(
         astDir: str | Path | None = None,
         useExistingSolve: bool = False,
         plotImage: bool = False
-) -> ImageData:
+    ) -> ImageData:
     """
     A convenience function that executes multiple steps needed
     for plate solving an image using Astrometry.net online.
