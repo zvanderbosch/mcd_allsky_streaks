@@ -194,8 +194,8 @@ class ImageIO:
                     diffHDR = image2.header
                     diffHDR['X0'] = stampX0
                     diffHDR['Y0'] = stampY0
-                    diffHDR['X1'] = stampX1
-                    diffHDR['Y1'] = stampY1
+                    diffHDR['X1'] = stampX1-1
+                    diffHDR['Y1'] = stampY1-1
 
                     # Combine into an ImageData object and save to file
                     diffImage = ImageIO.create(
@@ -212,7 +212,10 @@ class PlateSolve:
     """Utilities for plate solving all-sky images"""
 
     @staticmethod
-    def findStars(image: ImageData) -> str | Path:
+    def findStars(
+        image: ImageData,
+        astDir: str | Path
+    ) -> str | Path:
         """
         Function to detect sources in an image and save XY positions
         to an output file in same directory as the image
@@ -221,6 +224,8 @@ class PlateSolve:
         -----------
         image: ImageData object
             Object containing image data, header, and source file name
+        astDir: str | Path
+            Directory where astrometric data and plots are saved
 
         Returns:
         --------
@@ -243,7 +248,8 @@ class PlateSolve:
         daoSources = daoFinder(image.data)
 
         # Save sources to file
-        sourceFileXY = f"{image.path.split('.')[0]}_xy.fits"
+        baseFileName = image.path.split('/')[-1].split('.')[0]
+        sourceFileXY = f"{astDir}/{baseFileName}_xy.fits"
         sourceTable = Table(
             {
                 'x':daoSources['x_centroid'],
@@ -432,6 +438,7 @@ class PlateSolve:
 
 def fullPlateSolveANet(
         image: ImageData,
+        astDir: str | Path | None = None,
         useExistingSolve: bool = False,
         plotImage: bool = False
 ) -> ImageData:
@@ -449,6 +456,9 @@ def fullPlateSolveANet(
     -----------
     image: ImageData
         Image to be plate solved.
+    astDir: str | Path | None
+        Directory where astrometric data and plots are saved.
+        If None (default), uses directory of input image.
     useExistingSolve: bool
         Use existing astrometry.net solutions (default = False)
     plotImage: bool
@@ -467,6 +477,13 @@ def fullPlateSolveANet(
     # Get image name
     imgName = image.path.split('/')[-1]
 
+    # Set the astrometry directory
+    if astDir is None:
+        astDir = "/".join(image.path.split("/")[0:-1])
+    else:
+        # Remove a trailing "/" if rpresent
+        astDir = astDir.rstrip("/")
+
     # Define print status prefix
     funcName = 'fullPlateSolveANet'
     funcPrefix = f'{PREFIX}({pc.ORANGE}{funcName}{pc.END}) '
@@ -476,7 +493,7 @@ def fullPlateSolveANet(
     ny,nx = image.data.shape
 
     # Get source XY positions
-    sourceFileXY = PlateSolve.findStars(image)
+    sourceFileXY = PlateSolve.findStars(image, astDir)
 
     # Plate solve using source XY positions
     wcsPath, calibPath = PlateSolve.solveWithANetOnline(
@@ -496,7 +513,7 @@ def fullPlateSolveANet(
         print(f"{funcPrefix}Generating figure for {imgName}")
 
         # Generate filename for the saved figure
-        figFile = f'{image.path.split(".")[0]}.png'
+        figFile = f'{astDir}/{imgName.split(".")[0]}.png'
 
         # Load source positions used for solving
         with fits.open(sourceFileXY) as hdul:
