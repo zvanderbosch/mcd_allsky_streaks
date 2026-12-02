@@ -441,89 +441,93 @@ class PlateSolve:
 
 
 def findFisheyeCenter(
-            image: ImageData,
-            bin_factor: int = 1
-        ):
-        """
-        Function that automates the detection of the optical center
-        of the fisheye image and the distance from center to edge of 
-        the field of view.
+        image: ImageData,
+        binFactor: int = 1,
+        bkgSigma: float = 5.0
+    ):
+    """
+    Function that automates the detection of the optical center
+    of the fisheye image and the distance from center to edge of 
+    the field of view.
 
-        Parameters:
-        -----------
-        image: ImageData
-            Image to be analyzed
-        bin_factor: int
-            Amount of pixel binning to use (Default = 1)
+    Parameters:
+    -----------
+    image: ImageData
+        Image to be analyzed
+    binFactor: int
+        Amount of pixel binning to use (Default = 1)
+    bkgSigma : float
+        How many sigmas above background median to use for sky threshold.
 
-        Returns:
-        --------
-        xcen: float
-            X pixel coordinate of optical center
-        ycen: float
-            Y pixel coordinate of optical center
-        fisheyeRadius: float
-            Radius of field of view in pixels
-        fisheyeMask: array
-            The pixel mask used to calculate optical center
-        """
 
-        # Get raw image dimensions
-        ydim,xdim = image.data.shape
+    Returns:
+    --------
+    xcen: float
+        X pixel coordinate of optical center
+    ycen: float
+        Y pixel coordinate of optical center
+    fisheyeRadius: float
+        Radius of field of view in pixels
+    fisheyeMask: array
+        The pixel mask used to calculate optical center
+    """
 
-        # Bin and smooth the image
-        imgBinned = cv2.resize(
-            image.data, 
-            (
-                xdim // bin_factor, 
-                ydim // bin_factor
-            ),
-            interpolation=cv2.INTER_AREA
-        )
+    # Get raw image dimensions
+    ydim,xdim = image.data.shape
 
-        # Setup the index arrays
-        ydim,xdim = imgBinned.shape
-        X,Y = np.meshgrid(
-            np.arange(xdim,dtype=int),
-            np.arange(ydim,dtype=int),
-        )
+    # Bin and smooth the image
+    imgBinned = cv2.resize(
+        image.data, 
+        (
+            xdim // binFactor, 
+            ydim // binFactor
+        ),
+        interpolation=cv2.INTER_AREA
+    )
 
-        # Get threshold for sky pixels versus pixels outside the lens FOV
-        boxSixe = int(1000 // bin_factor)
-        cornerPixels = imgBinned[
-            ((X < boxSixe) & (Y < boxSixe)) |
-            ((X < boxSixe) & (Y > int(ydim-boxSixe))) |
-            ((X > int(xdim-boxSixe)) & (Y < boxSixe)) |
-            ((X > int(xdim-boxSixe)) & (Y > int(ydim-boxSixe)))
-        ]
-        _,darkMedian,darkStdev = sigma_clipped_stats(cornerPixels)
-        sky_thresh = darkMedian + 10.0*darkStdev
+    # Setup the index arrays
+    ydim,xdim = imgBinned.shape
+    X,Y = np.meshgrid(
+        np.arange(xdim,dtype=int),
+        np.arange(ydim,dtype=int),
+    )
 
-        # Mask pixels outside the fisheye field of view
-        startingMask = imgBinned > sky_thresh
-        labeledMask, numFeatures = ndi.label(startingMask)
-        if numFeatures == 0:
-            raise RuntimeError("Could not find the fisheye disc")
-        
-        # Fill in small holes between un-masked pixels for the largest feature
-        featureSizes = ndi.sum(
-            startingMask, 
-            labeledMask, 
-            range(1, numFeatures + 1)
-        )
-        fisheyeMask = ndi.binary_fill_holes(
-            labeledMask == 1 + np.argmax(featureSizes)
-        )
+    # Get threshold for sky pixels versus pixels outside the lens FOV
+    boxSize = int(1000 // binFactor)
+    cornerPixels = imgBinned[
+        ((X < boxSize) & (Y < boxSize)) |
+        ((X < boxSize) & (Y > int(ydim-boxSize))) |
+        ((X > int(xdim-boxSize)) & (Y < boxSize)) |
+        ((X > int(xdim-boxSize)) & (Y > int(ydim-boxSize)))
+    ]
+    _,darkMedian,darkStdev = sigma_clipped_stats(cornerPixels)
+    sky_thresh = darkMedian + bkgSigma*darkStdev
 
-        # Calculate XY coordinates of the optical center and field-of-view radius
-        yIdx, xIdx = np.nonzero(fisheyeMask)
-        xcen, ycen = (
-            xIdx.mean()*bin_factor, 
-            yIdx.mean()*bin_factor
-        )
-        fisheyeRadius = np.sqrt(fisheyeMask.sum() / np.pi) * bin_factor
+    # Mask pixels outside the fisheye field of view
+    startingMask = imgBinned > sky_thresh
+    labeledMask, numFeatures = ndi.label(startingMask)
+    if numFeatures == 0:
+        raise RuntimeError("Could not find the fisheye disc")
+    
+    # Fill in small holes between un-masked pixels for the largest feature
+    featureSizes = ndi.sum(
+        startingMask, 
+        labeledMask, 
+        range(1, numFeatures + 1)
+    )
+    fisheyeMask = ndi.binary_fill_holes(
+        labeledMask == 1 + np.argmax(featureSizes)
+    )
 
-        return xcen, ycen, fisheyeRadius, fisheyeMask.astype(int)
+    # Calculate XY coordinates of the optical center and field-of-view radius
+    yIdx, xIdx = np.nonzero(fisheyeMask)
+    xcen, ycen = (
+        xIdx.mean()*binFactor, 
+        yIdx.mean()*binFactor
+    )
+    fisheyeRadius = np.sqrt(fisheyeMask.sum() / np.pi) * binFactor
+
+    return xcen, ycen, fisheyeRadius, fisheyeMask.astype(int)
 
 
 def fullPlateSolveANet(
