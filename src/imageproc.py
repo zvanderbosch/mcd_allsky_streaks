@@ -19,7 +19,9 @@ import json
 import subprocess
 import numpy as np
 import astropy.units as u
+import astropy.wcs as wcs
 import matplotlib.pyplot as plt
+import astropy.coordinates as coord
 
 from pathlib import Path
 from dataclasses import dataclass
@@ -27,8 +29,8 @@ from typing import Any, Mapping, Tuple, Literal
 from scipy import ndimage as ndi
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.time import Time
 from astropy.table import Table
-from astropy.coordinates import SkyCoord
 from astropy.stats import sigma_clipped_stats
 from astropy.visualization import PercentileInterval
 from photutils.detection import DAOStarFinder
@@ -387,7 +389,7 @@ class PlateSolve:
             wcsHDR = hdul[0].header
 
         # Create coordinate object using CRVAL values
-        imgCoord = SkyCoord(
+        imgCoord = coord.SkyCoord(
             ra=wcsHDR['CRVAL1']*u.deg,
             dec=wcsHDR['CRVAL2']*u.deg,
             frame='icrs'
@@ -545,8 +547,59 @@ class ImagePositioning:
         Parameters:
         -----------
         image: ImageData
-            The plate-solved image to use for finding Zenith.
+            The plate-solved image to use for finding Zenith
+
+        Returns:
+        --------
+        (xZenith,yZenith): tuple(float,float)
+            The global XY pixel position of Zenith in the fisheye image
         """
+
+        # Get the image header
+        hdr = image.header
+
+        # Set the observing site
+        siteLon = hdr['HIERARCH ESO TEL GEOLON']
+        siteLat = hdr['HIERARCH ESO TEL GEOLAT']
+        siteElev = hdr['HIERARCH ESO TEL GEOELEV']
+        obsSite = coord.EarthLocation(
+            lon=siteLon*u.deg,
+            lat=siteLat*u.deg,
+            height=siteElev*u.m
+        )
+
+        # Set the observing time
+        obsTime = Time(
+            hdr['MJD-OBS'],
+            format='mjd',
+            scale='utc'
+        )
+
+        # Define Alt-Az coordinate object at zenith
+        zenithTopoCoord = coord.SkyCoord(
+            az=0.0*u.deg,
+            alt=90.0*u.deg,
+            obstime=obsTime,
+            location=obsSite,
+            frame='altaz'
+        )
+
+        # Transform to ICRS reference frame
+        zenithICRSCoord = zenithTopoCoord.transform_to(coord.ICRS())
+        raZenith = zenithICRSCoord.ra.deg
+        decZenith = zenithICRSCoord.dec.deg
+
+        # Transform to image pixel coordinates
+        imgWCS = wcs.WCS(hdr)
+        xyZenith = imgWCS.all_world2pix(
+            [[raZenith,decZenith]], 0
+        )
+        xZenith = xyZenith[0][0] + hdr['STAMPX0']
+        yZenith = xyZenith[0][1] + hdr['STAMPY0']
+
+        return (xZenith,yZenith)
+
+        
 
 
 def fullPlateSolveANet(
