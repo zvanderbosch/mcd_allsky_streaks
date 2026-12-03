@@ -5,7 +5,7 @@ Author:
     Z. Vanderbosch (HET)
 
 Last Updated:
-    2026 Dec 1
+    2026 Dec 2
 """
 
 import sys
@@ -22,19 +22,21 @@ from functools import partial
 from multiprocessing import Pool
 from astropy.stats import sigma_clipped_stats
 from astropy.visualization import PercentileInterval
-piv = PercentileInterval(90.)
+piv = PercentileInterval(95.)
 
 # Local imports
 import filepaths as fp
 import printcolors as pc
 from imageproc import ImageIO
-from imageproc import fullPlateSolveANet
+from imageproc import ImagePositioning as ImPos
+from imageproc import PlateSolve
 
 # Fall back to XCB to avoid QT5 wayland warnings
 os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 # Load a raw FITS image
 fitsFile1 = f"{fp.dataDir}/ALPACA.2026-08-08T23:22:17.570.fits"
+# fitsFile1 = f"{fp.dataDir}/ALPACA.2026-08-08T23:24:21.850.fits"
 image1 = ImageIO.load(fitsFile1)
 
 # Divide the original image into a grid of smaller images
@@ -43,6 +45,11 @@ numrings = 1
 ydim,xdim = image1.data.shape
 xcen = np.floor(xdim/2)+1
 ycen = np.floor(ydim/2)+1
+
+# Find the Fisheye optical center XY coordinates
+optCenterX, optCenterY, optRadius, pixMask = ImPos.findFisheyeCenter(
+    image1, binFactor=1, bkgSigma=5.0
+)
 
 rawStamps1 = []
 solvedStamps = []
@@ -61,41 +68,26 @@ for ring in range(numrings):
             # Create new ImageData object for stamp
             stampXcen = xcen + xshift*cs
             stampYcen = ycen + yshift*cs
+            stampHeader = image1.header.copy()
+            stampHeader['STAMPX0'] = int(stampXcen-cs/2)
+            stampHeader['STAMPY0'] = int(stampYcen-cs/2)
+            stampHeader['STAMPSIZ'] = cs
             stampImage1 = ImageIO.create(
                 data=image1.data[
                     int(stampYcen-cs/2):int(stampYcen+cs/2),
                     int(stampXcen-cs/2):int(stampXcen+cs/2)
                 ],
+                header=stampHeader,
                 save_to=stampPath1
             )
             rawStamps1.append(stampImage1)
-         
-            # Check whether stamp already exists
-            if os.path.isfile(stampPath1):
-                stampImage1 = ImageIO.load(stampPath1)
-                if 'PLTSOLVD' in stampImage1.header.keys():
-                    solvedStamps.append(stampImage1)
-                else:
-                    rawStamps1.append(stampImage1)
-            else:
-                # Create new ImageData object for stamp
-                stampXcen = xcen + xshift*cs
-                stampYcen = ycen + yshift*cs
-                stampImage1 = ImageIO.create(
-                    data=image1.data[
-                        int(stampYcen-cs/2):int(stampYcen+cs/2),
-                        int(stampXcen-cs/2):int(stampXcen+cs/2)
-                    ],
-                    save_to=stampPath1
-                )
-                rawStamps1.append(stampImage1)
 
 
 
 # Solve all images, using multiprocessing
 astDir = f"{fp.dataDir}/stamps/astrometry"
 partialSolver = partial(
-    fullPlateSolveANet, 
+    PlateSolve.fullPlateSolveANet, 
     astDir=astDir,
     useExistingSolve=True,
     plotImage=True
@@ -106,15 +98,71 @@ with Pool(processes=fp.numThreads) as pool:
         solvedStamps.append(res)
 
 # Re-sort the stamps list 
-# stampFiles = [s.path for s in solvedStamps]
-# sortIndex = sorted(range(len(stampFiles)), key=lambda i: stampFiles[i])
-# solvedStamps = [solvedStamps[i] for i in sortIndex]
+stampFiles = [s.path for s in solvedStamps]
+sortIndex = sorted(range(len(stampFiles)), key=lambda i: stampFiles[i])
+solvedStamps = [solvedStamps[i] for i in sortIndex]
 
+# Get Zenith position
+zenithXY = ImPos.getZenithPosition(solvedStamps[0])
 
-# # Generate diagnostic figure for full-frame image
-# fig,ax = plt.subplots(figsize=(10,10))
-# vmin,vmax = piv.get_limits(image2.data[image2.data > 600])
-# ax.imshow(image2.data,vmin=vmin,vmax=vmax,cmap='Greys_r',origin='lower')
+# Generate diagnostic figure for full-frame image
+fig,ax = plt.subplots(1,1,figsize=(14,14))
+
+# Show the mask with holes filled
+# ax[0].imshow(pixMask,vmin=0,vmax=1,cmap='Greys_r',origin='lower')
+
+# Show full image
+vmin,vmax = piv.get_limits(image1.data)
+ax.imshow(image1.data,vmin=vmin,vmax=vmax,cmap='nipy_spectral',origin='lower')
+
+# Show markers for CCD and optical centers
+ax.scatter(
+    zenithXY[0],
+    zenithXY[1],
+    marker='o',
+    edgecolor='k',
+    facecolor='gold',
+    linewidth=0.75,
+    s=75,
+    label=f'Zenith ({zenithXY[0]:.0f},{zenithXY[1]:.0f})'
+)
+ax.scatter(
+    xcen,
+    ycen,
+    marker='X',
+    edgecolor='k',
+    facecolor='w',
+    linewidth=0.75,
+    s=120,
+    label=f'Chip Center ({xcen:.0f},{ycen:.0f})'
+)
+ax.scatter(
+    optCenterX,
+    optCenterY,
+    marker='P',
+    edgecolor='k',
+    facecolor='r',
+    linewidth=0.75,
+    s=100,
+    label=f'Optical Center ({optCenterX:.0f},{optCenterY:.0f})'
+)
+
+# Add patch showing extent of image stamp
+circ = patches.Circle(
+    (optCenterX, optCenterY), 
+    optRadius, 
+    linewidth=2, 
+    edgecolor='r', 
+    facecolor='None',
+    label='_none'
+)
+ax.add_patch(circ)
+
+# Add legend
+ax.legend(loc='lower right',fontsize=14)
+
+plt.show()
+plt.close()
 # ringColors = ['r','royalblue','forestgreen','goldenrod','mediumpurple']
 
 # # Add rectangle patch to image
