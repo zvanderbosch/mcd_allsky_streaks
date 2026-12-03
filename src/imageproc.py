@@ -16,13 +16,16 @@ Last Updated:
 import os
 import cv2
 import json
+import warnings
 import subprocess
 import numpy as np
+import pandas as pd
 import astropy.units as u
 import astropy.wcs as wcs
 import matplotlib.pyplot as plt
 import astropy.coordinates as coord
 
+from os.path import isfile
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Mapping, Tuple, Literal
@@ -36,8 +39,13 @@ from astropy.visualization import PercentileInterval
 from photutils.detection import DAOStarFinder
 
 # Local imports
+import utilities as util
 import filepaths as fp
 import printcolors as pc
+
+# Ignore annoying astropy warnings
+from astropy.utils.exceptions import AstropyWarning
+warnings.simplefilter('ignore', category=AstropyWarning)
 
 # Fall back to XCB to avoid QT5 wayland warnings
 os.environ["QT_QPA_PLATFORM"] = "xcb"
@@ -69,7 +77,7 @@ class ImageIO:
 
         # Get path to FITS file
         fits_source = str(source)
-        if not os.path.isfile(fits_source):
+        if not isfile(fits_source):
             raise FileExistsError(f"FITS file not found: {fits_source}")
         
         # Open FITS file and retrieve data/header
@@ -245,12 +253,16 @@ class PlateSolve:
             image.data, sigma=3.0
         )
 
+        # Limit 100 stars to a 1024x1024 pixel area
+        pixArea = image.data.shape[0] * image.data.shape[1]
+        starLimit = int(pixArea / 1024**2 * 100)
+
         # Find stars in image
         daoFinder = DAOStarFinder(
             threshold=4.0*std, 
             fwhm=3.0,
             peak_max=50000,
-            n_brightest=100
+            n_brightest=starLimit
         )
         daoSources = daoFinder(image.data)
 
@@ -309,11 +321,12 @@ class PlateSolve:
         # Define paths to output files
         wcsFile = f'{astDir}/{fileBase}_wcs.fits'
         calibFile = f'{astDir}/{fileBase}_calib.txt'
+        corrFile = f'{astDir}/{fileBase}_corr.fits'
 
         # Use existing solution if desired
         if useExisting:
-            if os.path.isfile(wcsFile) and os.path.isfile(calibFile):
-                return wcsFile, calibFile
+            if isfile(wcsFile) and isfile(calibFile) and isfile(corrFile):
+                return wcsFile, calibFile, corrFile
 
         # Plate solve using Astrometry.net client (anet_client.py)
         cmd = [
@@ -328,6 +341,7 @@ class PlateSolve:
             '--scale-err', '10.0', # percent
             '--calibrate', calibFile,
             '--wcs', wcsFile,
+            '--corr', corrFile,
             '--solve-time', '120.0',
             '--crpix-center'
         ]
@@ -337,9 +351,9 @@ class PlateSolve:
             response.check_returncode()
         except:
             print(f'{funcPrefix}{pc.RED}ERROR{pc.END}: Return code {response.returncode} from Astrometry.net API')
-            return None, None
+            return None, None, None
         
-        return wcsFile, calibFile
+        return wcsFile, calibFile, corrFile
 
     @staticmethod
     def updateFITSHeader(
@@ -503,9 +517,10 @@ class PlateSolve:
         sourceFileXY = PlateSolve.findStars(image, astDir)
 
         # Plate solve using source XY positions
-        wcsPath, calibPath = PlateSolve.solveWithANetOnline(
+        wcsPath, calibPath, corrPath = PlateSolve.solveWithANetOnline(
             sourceFileXY, nx, ny, useExisting=useExistingSolve
         )
+        astFiles = (wcsPath, calibPath, corrPath)
 
         # Update the saved FITS file
         _ = PlateSolve.updateFITSHeader(
@@ -526,6 +541,10 @@ class PlateSolve:
             with fits.open(sourceFileXY) as hdul:
                 sourceTable = hdul[1].data
 
+            # Load in the corr file 
+            corrTable = Table.read(corrPath)
+            corrTable = corrTable.to_pandas()
+
             # Get metadata from image file name
             ringnum = int(imgName.split("_")[1].strip("r"))
             xyshift = imgName.split("_")[2]
@@ -541,7 +560,7 @@ class PlateSolve:
             # Define image scaling object
             piv = PercentileInterval(95.)
 
-            # Generate WCS object is PLTSOLVD = True
+            # Generate WCS object if PLTSOLVD = True
             plateSolved = imageSolved.header['PLTSOLVD']
             if plateSolved:
                 wcs = WCS(imageSolved.header)
@@ -558,11 +577,18 @@ class PlateSolve:
             vmin,vmax = piv.get_limits(imageSolved.data)
             ax.imshow(imageSolved.data,vmin=vmin,vmax=vmax,cmap='Greys_r')
 
-            # Plot detected sources
+            # Plot detected sources from the corr file
             ax.scatter(
-                sourceTable.x,
-                sourceTable.y,
-                marker='o', fc='None', ec='c', s=125, lw=2
+                corrTable.field_x,
+                corrTable.field_y,
+                marker='o', fc='None', ec='c', s=125, lw=2,
+                label='Measured Position'
+            )
+            ax.scatter(
+                corrTable.index_x,
+                corrTable.index_y,
+                marker='o', fc='None', ec='m', s=100, lw=1.5,
+                label='Expected Position'
             )
 
             # Add grid for plate solved images only
@@ -594,7 +620,41 @@ class PlateSolve:
             plt.savefig(figFile, dpi=200, bbox_inches='tight')
             plt.close()
 
-        return imageSolved
+        return imageSolved, astFiles
+    
+    @staticmethod
+    def validateWCS(
+            image: ImageData,
+            corrFile: str | Path
+        ):
+        """
+        Function to visualize and validate the fisheye WCS solution
+
+        Parameters:
+        -----------
+        image: ImageData
+        catalogFile: str | Path
+        """
+
+        # Get approximate image size in angular units
+        hdr = image.header
+        ydim,xdim = image.data.shape
+        pixScale = hdr['PIXSCALE']
+        diagonalSize = pixScale * np.sqrt(xdim**2 + ydim**2) / 3600
+
+        # Load the corr file
+        corrTable = Table.read(corrFile)
+        corrTable = corrTable.to_pandas()
+
+        # _,ax = plt.subplots(
+        #     figsize=(10,10),
+        #     subplot_kw=dict(projection=imgWCS)
+        # )
+
+        # plt.show()
+        # plt.close()
+
+
 
 
 class ImagePositioning:
@@ -753,4 +813,3 @@ class ImagePositioning:
 
         return (xZenith,yZenith)
 
-        
