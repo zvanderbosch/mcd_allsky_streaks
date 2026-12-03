@@ -653,13 +653,24 @@ class PlateSolve:
         corrTable = Table.read(corrFile)
         corrTable = corrTable.to_pandas()
 
-        # _,ax = plt.subplots(
-        #     figsize=(10,10),
-        #     subplot_kw=dict(projection=imgWCS)
-        # )
+        _,ax = plt.subplots(
+            figsize=(10,10)
+        )
 
-        # plt.show()
-        # plt.close()
+        ax.scatter(
+            corrTable.field_x - corrTable.index_x,
+            corrTable.field_y - corrTable.index_y,
+            marker='o', s=20, c='k'
+        )
+        ax.axhline(0.0, ls='--', c='C7',zorder=-1)
+        ax.axvline(0.0, ls='--', c='C7',zorder=-1)
+
+
+        ax.set_xlim(-4,4)
+        ax.set_ylim(ax.get_xlim())
+
+        plt.show()
+        plt.close()
 
 
 
