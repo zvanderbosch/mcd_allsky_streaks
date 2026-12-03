@@ -587,8 +587,15 @@ class PlateSolve:
             ax.scatter(
                 corrTable.index_x,
                 corrTable.index_y,
-                marker='o', fc='None', ec='m', s=100, lw=1.5,
+                marker='o', fc='None', ec='m', s=90, lw=1.5,
                 label='Expected Position'
+            )
+
+            # Add legend
+            ax.legend(
+                loc='lower right',
+                fontsize=12,
+                handletextpad=0.1
             )
 
             # Add grid for plate solved images only
