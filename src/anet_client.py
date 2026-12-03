@@ -8,6 +8,7 @@ import os
 import sys
 import time
 import json
+import shutil
 
 # py3
 from urllib.parse import urlencode, quote
@@ -446,11 +447,9 @@ if __name__ == '__main__':
             max_retries = 50  # Max number of retries
             for attempts in range(max_retries):
                 try:
-                    f = urlopen(url)
-                    txt = f.read()
-                    w = open(fn, 'wb')
-                    w.write(txt)
-                    w.close()
+                    with urlopen(Request(url, headers=dict(Referer=opt.server))) as r:
+                        with open(fn, 'wb') as w:
+                            shutil.copyfileobj(r, w)
                     break
                 except Exception as e:
                     if attempts < max_retries-1:
