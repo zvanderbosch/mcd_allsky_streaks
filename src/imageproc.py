@@ -346,7 +346,7 @@ class PlateSolve:
             imageFile: str | Path,
             wcsFile: str | Path | None,
             calibFile: str | Path | None
-    ) -> str | Path:
+        ) -> str | Path:
         """
         Function that updates a FITS image file's header with
         the WCS info contained in the provided WCS header file.
@@ -441,6 +441,160 @@ class PlateSolve:
             hdul.flush()
 
         return imageFile
+    
+    @staticmethod
+    def fullPlateSolveANet(
+            image: ImageData,
+            astDir: str | Path | None = None,
+            useExistingSolve: bool = False,
+            plotImage: bool = False
+        ) -> ImageData:
+        """
+        A convenience function that executes multiple steps needed
+        for plate solving an image using Astrometry.net online.
+
+        1) Detect sources, output positions to FITS table file
+        2) Submit source positions and image dimensions to Astrometry.net
+        for plate solving, downloading the results when finished.
+        3) Update the original image header with WCS header info.
+        4) Load and return the updated image.
+
+        Parameters:
+        -----------
+        image: ImageData
+            Image to be plate solved.
+        astDir: str | Path | None
+            Directory where astrometric data and plots are saved.
+            If None (default), uses directory of input image.
+        useExistingSolve: bool
+            Use existing astrometry.net solutions (default = False)
+        plotImage: bool
+            WHether to save a plot of the solved image (default = False)
+
+        Returns:
+        --------
+        imageSolved: ImageData
+            Same image provided as input, but with header updated to
+            include the results of the plate solution. If plate solving
+            succeeded, header will contain many new WCS keywords. If 
+            plate solving failed, only the header value PLTSOLVD = F
+            will be added to indicate the plate solving failed.
+        """
+
+        # Get image name
+        imgName = image.path.split('/')[-1]
+
+        # Set the astrometry directory
+        if astDir is None:
+            astDir = "/".join(image.path.split("/")[0:-1])
+        else:
+            # Remove a trailing "/" if rpresent
+            astDir = astDir.rstrip("/")
+
+        # Define print status prefix
+        funcName = 'fullPlateSolveANet'
+        funcPrefix = f'{PREFIX}({pc.ORANGE}{funcName}{pc.END}) '
+        print(f"{funcPrefix}Starting plate solving for {imgName}")
+
+        # Get image dimensions
+        ny,nx = image.data.shape
+
+        # Get source XY positions
+        sourceFileXY = PlateSolve.findStars(image, astDir)
+
+        # Plate solve using source XY positions
+        wcsPath, calibPath = PlateSolve.solveWithANetOnline(
+            sourceFileXY, nx, ny, useExisting=useExistingSolve
+        )
+
+        # Update the saved FITS file
+        _ = PlateSolve.updateFITSHeader(
+            image.path, wcsPath, calibPath
+        )
+
+        # Load in the updated FITS image
+        imageSolved = ImageIO.load(image.path)
+
+        # Plot stamp image
+        if plotImage:
+            print(f"{funcPrefix}Generating figure for {imgName}")
+
+            # Generate filename for the saved figure
+            figFile = f'{astDir}/{imgName.split(".")[0]}.png'
+
+            # Load source positions used for solving
+            with fits.open(sourceFileXY) as hdul:
+                sourceTable = hdul[1].data
+
+            # Get metadata from image file name
+            ringnum = int(imgName.split("_")[1].strip("r"))
+            xyshift = imgName.split("_")[2]
+            if xyshift[0] == 'p':
+                xshift = int(imgName.split("_")[2][1:3])
+            else:
+                xshift = -int(imgName.split("_")[2][1:3])
+            if xyshift[3] == 'p':
+                yshift = int(imgName.split("_")[2][4:6])
+            else:
+                yshift = -int(imgName.split("_")[2][4:6])
+
+            # Define image scaling object
+            piv = PercentileInterval(95.)
+
+            # Generate WCS object is PLTSOLVD = True
+            plateSolved = imageSolved.header['PLTSOLVD']
+            if plateSolved:
+                wcs = WCS(imageSolved.header)
+                _,ax = plt.subplots(
+                    figsize=(10,10),
+                    subplot_kw=dict(projection=wcs)
+                )
+            else:
+                _,ax = plt.subplots(
+                    figsize=(10,10)
+                )
+            
+            # Plot the image
+            vmin,vmax = piv.get_limits(imageSolved.data)
+            ax.imshow(imageSolved.data,vmin=vmin,vmax=vmax,cmap='Greys_r')
+
+            # Plot detected sources
+            ax.scatter(
+                sourceTable.x,
+                sourceTable.y,
+                marker='o', fc='None', ec='c', s=125, lw=2
+            )
+
+            # Add grid for plate solved images only
+            if plateSolved:
+                ax.grid(ls='-',color='indianred',lw=1.5)
+
+            # Add title
+            pltTitle = (
+                f"{image.path.split('/')[-1]} "
+                f"(PLTSOLVD = {plateSolved})\n"
+                f"{nx}x{ny} Stamp for Ring {ringnum}, "
+                f"X-shift {xshift:+d}, "
+                f"Y-shift {yshift:+d}"
+            )
+            ax.set_title(pltTitle,fontsize=18)
+
+            # Change axis labels
+            if 'ra' in ax.get_xlabel():
+                ax.set_xlabel('Right Ascension', fontsize=14)
+                ax.set_ylabel('Declination', fontsize=14)
+            elif 'ra' in ax.get_ylabel():
+                ax.set_xlabel('Declination', fontsize=14)
+                ax.set_ylabel('Right Ascension', fontsize=14)
+            else:
+                ax.set_xlabel('X (pixels)', fontsize=14)
+                ax.set_ylabel('Y (pixels)', fontsize=14)
+
+            # Save figure
+            plt.savefig(figFile, dpi=200, bbox_inches='tight')
+            plt.close()
+
+        return imageSolved
 
 
 class ImagePositioning:
@@ -600,157 +754,3 @@ class ImagePositioning:
         return (xZenith,yZenith)
 
         
-
-
-def fullPlateSolveANet(
-        image: ImageData,
-        astDir: str | Path | None = None,
-        useExistingSolve: bool = False,
-        plotImage: bool = False
-    ) -> ImageData:
-    """
-    A convenience function that executes multiple steps needed
-    for plate solving an image using Astrometry.net online.
-
-    1) Detect sources, output positions to FITS table file
-    2) Submit source positions and image dimensions to Astrometry.net
-       for plate solving, downloading the results when finished.
-    3) Update the original image header with WCS header info.
-    4) Load and return the updated image.
-
-    Parameters:
-    -----------
-    image: ImageData
-        Image to be plate solved.
-    astDir: str | Path | None
-        Directory where astrometric data and plots are saved.
-        If None (default), uses directory of input image.
-    useExistingSolve: bool
-        Use existing astrometry.net solutions (default = False)
-    plotImage: bool
-        WHether to save a plot of the solved image (default = False)
-
-    Returns:
-    --------
-    imageSolved: ImageData
-        Same image provided as input, but with header updated to
-        include the results of the plate solution. If plate solving
-        succeeded, header will contain many new WCS keywords. If 
-        plate solving failed, only the header value PLTSOLVD = F
-        will be added to indicate the plate solving failed.
-    """
-
-    # Get image name
-    imgName = image.path.split('/')[-1]
-
-    # Set the astrometry directory
-    if astDir is None:
-        astDir = "/".join(image.path.split("/")[0:-1])
-    else:
-        # Remove a trailing "/" if rpresent
-        astDir = astDir.rstrip("/")
-
-    # Define print status prefix
-    funcName = 'fullPlateSolveANet'
-    funcPrefix = f'{PREFIX}({pc.ORANGE}{funcName}{pc.END}) '
-    print(f"{funcPrefix}Starting plate solving for {imgName}")
-
-    # Get image dimensions
-    ny,nx = image.data.shape
-
-    # Get source XY positions
-    sourceFileXY = PlateSolve.findStars(image, astDir)
-
-    # Plate solve using source XY positions
-    wcsPath, calibPath = PlateSolve.solveWithANetOnline(
-        sourceFileXY, nx, ny, useExisting=useExistingSolve
-    )
-
-    # Update the saved FITS file
-    _ = PlateSolve.updateFITSHeader(
-        image.path, wcsPath, calibPath
-    )
-
-    # Load in the updated FITS image
-    imageSolved = ImageIO.load(image.path)
-
-    # Plot stamp image
-    if plotImage:
-        print(f"{funcPrefix}Generating figure for {imgName}")
-
-        # Generate filename for the saved figure
-        figFile = f'{astDir}/{imgName.split(".")[0]}.png'
-
-        # Load source positions used for solving
-        with fits.open(sourceFileXY) as hdul:
-            sourceTable = hdul[1].data
-
-        # Get metadata from image file name
-        ringnum = int(imgName.split("_")[1].strip("r"))
-        xyshift = imgName.split("_")[2]
-        if xyshift[0] == 'p':
-            xshift = int(imgName.split("_")[2][1:3])
-        else:
-            xshift = -int(imgName.split("_")[2][1:3])
-        if xyshift[3] == 'p':
-            yshift = int(imgName.split("_")[2][4:6])
-        else:
-            yshift = -int(imgName.split("_")[2][4:6])
-
-        # Define image scaling object
-        piv = PercentileInterval(95.)
-
-        # Generate WCS object is PLTSOLVD = True
-        plateSolved = imageSolved.header['PLTSOLVD']
-        if plateSolved:
-            wcs = WCS(imageSolved.header)
-            _,ax = plt.subplots(
-                figsize=(10,10),
-                subplot_kw=dict(projection=wcs)
-            )
-        else:
-            _,ax = plt.subplots(
-                figsize=(10,10)
-            )
-        
-        # Plot the image
-        vmin,vmax = piv.get_limits(imageSolved.data)
-        ax.imshow(imageSolved.data,vmin=vmin,vmax=vmax,cmap='Greys_r')
-
-        # Plot detected sources
-        ax.scatter(
-            sourceTable.x,
-            sourceTable.y,
-            marker='o', fc='None', ec='c', s=125, lw=2
-        )
-
-        # Add grid for plate solved images only
-        if plateSolved:
-            ax.grid(ls='-',color='indianred',lw=1.5)
-
-        # Add title
-        pltTitle = (
-            f"{image.path.split('/')[-1]} "
-            f"(PLTSOLVD = {plateSolved})\n"
-            f"{nx}x{ny} Stamp for Ring {ringnum}, "
-            f"X-shift {xshift:+d}, "
-            f"Y-shift {yshift:+d}"
-        )
-        ax.set_title(pltTitle,fontsize=18)
-
-        # Change axis labels
-        if 'ra' in ax.get_xlabel():
-            ax.set_xlabel('Right Ascension', fontsize=14)
-            ax.set_ylabel('Declination', fontsize=14)
-        elif 'ra' in ax.get_ylabel():
-            ax.set_xlabel('Declination', fontsize=14)
-            ax.set_ylabel('Right Ascension', fontsize=14)
-        else:
-            ax.set_xlabel('X (pixels)', fontsize=14)
-            ax.set_ylabel('Y (pixels)', fontsize=14)
-
-        # Save figure
-        plt.savefig(figFile, dpi=200, bbox_inches='tight')
-        plt.close()
-
-    return imageSolved
