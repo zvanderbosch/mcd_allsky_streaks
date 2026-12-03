@@ -18,7 +18,7 @@ class SphericalGeometry:
     """
 
     @staticmethod
-    def angular_separation(ra1, de1, ra2, de2):
+    def angularSeparation(ra1, de1, ra2, de2):
         '''
         Compute great circle angular separation between a list
         of coordinates (ra1, de1) and a single reference
