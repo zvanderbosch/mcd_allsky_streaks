@@ -34,13 +34,16 @@ from imageproc import PlateSolve
 # Fall back to XCB to avoid QT5 wayland warnings
 os.environ["QT_QPA_PLATFORM"] = "xcb"
 
+# Define some workign directories
+astDir = f"{fp.dataDir}/stamps/astrometry" # Astrometry data
+
 # Load a raw FITS image
 fitsFile1 = f"{fp.dataDir}/ALPACA.2026-08-08T23:22:17.570.fits"
 # fitsFile1 = f"{fp.dataDir}/ALPACA.2026-08-08T23:24:21.850.fits"
 image1 = ImageIO.load(fitsFile1)
 
 # Divide the original image into a grid of smaller images
-cs = 512  # crop size for stamps in pixel units
+cs = 1000  # crop size for stamps in pixel units
 numrings = 1
 ydim,xdim = image1.data.shape
 xcen = np.floor(xdim/2)+1
@@ -52,7 +55,6 @@ optCenterX, optCenterY, optRadius, pixMask = ImPos.findFisheyeCenter(
 )
 
 rawStamps1 = []
-solvedStamps = []
 for ring in range(numrings):
     for xshift in range(-ring,ring+1):
         for yshift in range(-ring,ring+1):
@@ -85,17 +87,20 @@ for ring in range(numrings):
 
 
 # Solve all images, using multiprocessing
-astDir = f"{fp.dataDir}/stamps/astrometry"
 partialSolver = partial(
     PlateSolve.fullPlateSolveANet, 
     astDir=astDir,
     useExistingSolve=True,
     plotImage=True
 )
+
+solvedStamps = []
+astFiles = []
 with Pool(processes=fp.numThreads) as pool:
     results = pool.imap_unordered(partialSolver,rawStamps1)
     for res in results:
-        solvedStamps.append(res)
+        solvedStamps.append(res[0])
+        astFiles.append(res[1])
 
 # Re-sort the stamps list 
 stampFiles = [s.path for s in solvedStamps]
@@ -105,64 +110,73 @@ solvedStamps = [solvedStamps[i] for i in sortIndex]
 # Get Zenith position
 zenithXY = ImPos.getZenithPosition(solvedStamps[0])
 
-# Generate diagnostic figure for full-frame image
-fig,ax = plt.subplots(1,1,figsize=(14,14))
-
-# Show the mask with holes filled
-# ax[0].imshow(pixMask,vmin=0,vmax=1,cmap='Greys_r',origin='lower')
-
-# Show full image
-vmin,vmax = piv.get_limits(image1.data)
-ax.imshow(image1.data,vmin=vmin,vmax=vmax,cmap='nipy_spectral',origin='lower')
-
-# Show markers for CCD and optical centers
-ax.scatter(
-    zenithXY[0],
-    zenithXY[1],
-    marker='o',
-    edgecolor='k',
-    facecolor='gold',
-    linewidth=0.75,
-    s=75,
-    label=f'Zenith ({zenithXY[0]:.0f},{zenithXY[1]:.0f})'
-)
-ax.scatter(
-    xcen,
-    ycen,
-    marker='X',
-    edgecolor='k',
-    facecolor='w',
-    linewidth=0.75,
-    s=120,
-    label=f'Chip Center ({xcen:.0f},{ycen:.0f})'
-)
-ax.scatter(
-    optCenterX,
-    optCenterY,
-    marker='P',
-    edgecolor='k',
-    facecolor='r',
-    linewidth=0.75,
-    s=100,
-    label=f'Optical Center ({optCenterX:.0f},{optCenterY:.0f})'
+#Validate the astro,etric fit
+PlateSolve.validateWCS(
+    solvedStamps[0],
+    astFiles[0][2] # The corr file
 )
 
-# Add patch showing extent of image stamp
-circ = patches.Circle(
-    (optCenterX, optCenterY), 
-    optRadius, 
-    linewidth=2, 
-    edgecolor='r', 
-    facecolor='None',
-    label='_none'
-)
-ax.add_patch(circ)
 
-# Add legend
-ax.legend(loc='lower right',fontsize=14)
+# # Generate diagnostic figure for full-frame image
+# fig,ax = plt.subplots(1,1,figsize=(14,14))
 
-plt.show()
-plt.close()
+# # Show the mask with holes filled
+# # ax[0].imshow(pixMask,vmin=0,vmax=1,cmap='Greys_r',origin='lower')
+
+# # Show full image
+# vmin,vmax = piv.get_limits(image1.data)
+# ax.imshow(image1.data,vmin=vmin,vmax=vmax,cmap='nipy_spectral',origin='lower')
+
+# # Show markers for CCD and optical centers
+# ax.scatter(
+#     zenithXY[0],
+#     zenithXY[1],
+#     marker='o',
+#     edgecolor='k',
+#     facecolor='gold',
+#     linewidth=0.75,
+#     s=75,
+#     label=f'Zenith ({zenithXY[0]:.0f},{zenithXY[1]:.0f})'
+# )
+# ax.scatter(
+#     xcen,
+#     ycen,
+#     marker='X',
+#     edgecolor='k',
+#     facecolor='w',
+#     linewidth=0.75,
+#     s=120,
+#     label=f'Chip Center ({xcen:.0f},{ycen:.0f})'
+# )
+# ax.scatter(
+#     optCenterX,
+#     optCenterY,
+#     marker='P',
+#     edgecolor='k',
+#     facecolor='r',
+#     linewidth=0.75,
+#     s=100,
+#     label=f'Optical Center ({optCenterX:.0f},{optCenterY:.0f})'
+# )
+
+# # Add patch showing extent of image stamp
+# circ = patches.Circle(
+#     (optCenterX, optCenterY), 
+#     optRadius, 
+#     linewidth=2, 
+#     edgecolor='r', 
+#     facecolor='None',
+#     label='_none'
+# )
+# ax.add_patch(circ)
+
+# # Add legend
+# ax.legend(loc='lower right',fontsize=14)
+
+# plt.show()
+# plt.close()
+
+
 # ringColors = ['r','royalblue','forestgreen','goldenrod','mediumpurple']
 
 # # Add rectangle patch to image
